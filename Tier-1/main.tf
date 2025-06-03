@@ -84,7 +84,7 @@ module "eks" {
       ip_protocol    = "-1"
       security_group = module.vpc.management_security_group_id
     }
-  ]
+  ]  
 }
 
 module "nodegroup" {
