@@ -47,85 +47,8 @@ module "ecr" {
   region          = var.region
   application     = var.application
   tags            = var.default_tags
-  image_repo_name = "wso2_apim_private_cloud"
+  image_repo_name = "wso2_integration_private_cloud"
   image_tag_mutability = "MUTABLE"
-}
-
-module "eks" {
-  source                     = "git::https://github.com/wso2/aws-cloud-terraform-modules.git//Compute/EKS-Cluster?ref=main"
-  region                     = var.region
-  project                    = var.project
-  environment                = var.environment
-  application                = var.application
-  default_tags               = var.default_tags
-  cluster_subnet_ids         = module.vpc.app_subnets_id
-  eks_endpoint_public_access = true
-  eks_public_access_cidrs    = ["203.94.95.0/24", "112.135.230.102/32", "0.0.0.0/0"]
-  k8s_version                = var.k8s_version
-  access_entry = [
-    {
-      policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
-      principal_arn = module.management_vm_role.iam_role_arn
-      type          = "cluster"
-    }
-  ]
-  eks_security_group_egress_rules = [
-    {
-      ip_protocol    = "-1"
-      security_group = module.vpc.app_security_group_id
-    },
-  ]
-  eks_security_group_ingress_rules = [
-    {
-      ip_protocol    = "-1"
-      security_group = module.vpc.app_security_group_id
-    },
-    {
-      ip_protocol    = "-1"
-      security_group = module.vpc.management_security_group_id
-    }
-  ]  
-}
-
-module "nodegroup" {
-  source       = "git::https://github.com/wso2/aws-cloud-terraform-modules.git//Compute/EKS-NodeGroup?ref=main"
-  region       = var.region
-  project      = var.project
-  environment  = var.environment
-  default_tags = var.default_tags
-  node_group = {
-    name                   = "application"
-    disk_size              = 20
-    ssh_key_name           = module.ssh-key.ssk_key_name
-    vpc_security_group_ids = [module.vpc.app_security_group_id, module.eks.eks_security_group_id]
-    eks_cluster_name       = module.eks.cluster_name
-    node_role_arn          = module.eks_node_group_role.iam_role_arn
-    subnet_ids             = module.vpc.app_subnets_id
-    min_size               = var.eks_instance_count
-    max_size               = var.eks_instance_count
-    desired_size           = var.eks_instance_count
-    max_unavailable        = 1
-    k8s_version            = var.k8s_version
-    instance_types         = var.eks_instance_types
-  }
-}
-
-module "rds" {
-  source                = "git::https://github.com/wso2/aws-cloud-terraform-modules.git//DataBase/RDS_MySql?ref=main"
-  region                = var.region
-  project               = var.project
-  environment           = var.environment
-  application           = var.application
-  default_tags          = var.default_tags
-  db_subnet_ids         = module.vpc.database_subnets_id
-  db_security_group_ids = [module.vpc.database_security_group_id]
-  instance_class        = var.mysql_db_type
-  engine_version        = "8.0"
-  username              = "root"
-  multi_az              = var.enable_tier_two ? true : false
-  require_tls           = false
-  deletion_protection   = false
-  create_db_proxy       = var.enable_tier_two ? true : false
 }
 
 module "management_vm" {
@@ -140,6 +63,60 @@ module "management_vm" {
   root_volume_size   = 20
   iam_role_name      = module.management_vm_role.iam_role_name
   ssh_key_name       = module.ssh-key.ssk_key_name
-  security_group_ids = [module.vpc.app_security_group_id]
-  subnet_id          = module.vpc.app_subnets_id[0]
+  security_group_ids = [aws_security_group.management_vm_sg.id]
+  subnet_id = module.vpc.public_subnets_id[0] # Move to public subnet
+  # security_group_ids = [module.vpc.app_security_group_id]
+  # subnet_id          = module.vpc.app_subnets_id[0]
+}
+
+resource "aws_security_group" "management_vm_sg" {
+  name_prefix = "${var.project}-${var.environment}-management-vm"
+  vpc_id      = module.vpc.vpc_id
+
+  # SSH access
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = var.public_allow_cidrs
+  }
+
+  # Kubectl API server access (if running kubectl proxy)
+  ingress {
+    from_port   = 8001
+    to_port     = 8001
+    protocol    = "tcp"
+    cidr_blocks = var.public_allow_cidrs
+  }
+
+  # Custom kubectl service port (adjust as needed)
+  ingress {
+    from_port   = 7007
+    to_port     = 7007
+    protocol    = "tcp"
+    cidr_blocks = var.public_allow_cidrs
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = var.default_tags
+}
+
+# Create Elastic IP for management VM
+resource "aws_eip" "management_vm_eip" {
+  domain = "vpc"
+  tags = merge(var.default_tags, {
+    Name = "${var.project}-${var.environment}-management-vm-eip"
+  })
+}
+
+# Associate EIP with management VM
+resource "aws_eip_association" "management_vm_eip_association" {
+  instance_id   = module.management_vm.instance_id
+  allocation_id = aws_eip.management_vm_eip.id
 }
